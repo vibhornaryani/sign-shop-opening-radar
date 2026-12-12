@@ -1,0 +1,537 @@
+{
+  "name": "Sign Shop | Opening Radar",
+  "nodes": [
+    {
+      "id": "09be95e2-7f52-4ea0-8b30-5a7af38a78f2",
+      "name": "Every Monday 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        16
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d516aa97-a316-4631-a83f-4837761d3d31",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        112
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "o1",
+              "name": "metro",
+              "value": "Tampa Bay",
+              "type": "string"
+            },
+            {
+              "id": "o2",
+              "name": "cities",
+              "value": "Tampa, St. Petersburg, Clearwater, Brandon, Wesley Chapel, Largo, Riverview, Lutz, Dunedin, Palm Harbor",
+              "type": "string"
+            },
+            {
+              "id": "o3",
+              "name": "business_types",
+              "value": "restaurant, cafe, gym, salon, dental office, medical clinic, retail store, bar, bakery, daycare",
+              "type": "string"
+            },
+            {
+              "id": "o4",
+              "name": "news_domains",
+              "value": "whatnow.com, tampabay.com, creativeloafing.com, stpetecatalyst.com, bizjournals.com",
+              "type": "string"
+            },
+            {
+              "id": "o5",
+              "name": "days_back",
+              "value": 30,
+              "type": "number"
+            },
+            {
+              "id": "o6",
+              "name": "max_new_per_run",
+              "value": 60,
+              "type": "number"
+            },
+            {
+              "id": "o7",
+              "name": "send_to",
+              "value": "owner@yoursignshop.com",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "997f620c-555c-41a5-97ff-8a209bb6a639",
+      "name": "Build Searches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One news search per business type in the shop's metro, last N days.\nconst s = $('Settings').first().json;\nconst since = new Date(Date.now() - Number(s.days_back) * 86400000).toISOString().slice(0, 10);\nreturn String(s.business_types).split(',').map((t) => t.trim()).filter(Boolean)\n  .map((t) => ({ json: { query: s.metro + ' new ' + t + ' opening soon', since, domains: s.news_domains } }));\n"
+      }
+    },
+    {
+      "id": "550e24a3-b201-40ed-9caf-554758ea3e97",
+      "name": "Search Local News (Exa)",
+      "type": "n8n-nodes-exa-official.exa",
+      "typeVersion": 1,
+      "position": [
+        672,
+        112
+      ],
+      "parameters": {
+        "resource": "search",
+        "operation": "search",
+        "query": "={{ $json.query }}",
+        "type": "auto",
+        "numResults": 25,
+        "additionalFields": {
+          "includeDomains": "={{ $json.domains }}",
+          "startPublishedDate": "={{ $json.since }}"
+        },
+        "contentsOptions": {
+          "summary": true,
+          "summaryQuery": "Business name, business type, exact street address, city, expected opening date, whether it is already open"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ee5f09dd-5e71-4590-ac16-22a610bcd868",
+      "name": "Normalize Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Flatten Exa results (one item per result or one item with results[]) and drop repeats within this run.\nconst seen = new Set();\nconst out = [];\nfor (const item of $input.all()) {\n  const list = Array.isArray(item.json.results) ? item.json.results : [item.json];\n  for (const r of list) {\n    const url = String(r.url || '').split('?')[0];\n    if (!url || seen.has(url)) continue;\n    seen.add(url);\n    out.push({ json: { url, page_title: r.title || '', summary: String(r.summary || r.text || '').slice(0, 1200),\n      published: String(r.publishedDate || '').slice(0, 10) } });\n  }\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "a9a7f691-9faa-4edf-b887-609b48579d6e",
+      "name": "Get Seen Pages",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        112
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "opening_signals"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "2386f3a5-ea77-4322-97f9-fc34917f4f99",
+      "name": "Keep New Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Keep only articles we have not checked before (seen URLs live in the opening_signals table).\nconst seen = new Set($input.all().map((i) => i.json.url).filter(Boolean));\nconst cap = Number($('Settings').first().json.max_new_per_run) || 60;\nreturn $('Normalize Results').all().filter((i) => !seen.has(i.json.url)).slice(0, cap);\n"
+      }
+    },
+    {
+      "id": "633327eb-3424-4f9d-a1f0-41629e82443a",
+      "name": "Read the Article",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1568,
+        112
+      ],
+      "parameters": {
+        "promptType": "define",
+        "hasOutputParser": true,
+        "text": "=Area: {{ $('Settings').first().json.metro }}\n\nArticle: {{ $json.url }}\nHeadline: {{ $json.page_title }}\nSummary: {{ $json.summary }}",
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "You read one local news article and report facts only. is_single_new_business: true only if the article is mainly about ONE specific new physical location (a new restaurant, shop, gym, clinic, etc.), not a roundup list, chain earnings, or a closing. business: its name. address: street address exactly as written, empty if not given. city: the city of that location. opening: the expected opening date or season as written, empty if not given. stage: one of the allowed values. Never guess."
+            }
+          ]
+        },
+        "batching": {
+          "batchSize": 5,
+          "delayBetweenBatches": 0
+        }
+      }
+    },
+    {
+      "id": "e1f7a3f4-c08d-486b-b440-c15694c7568d",
+      "name": "LLM",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1584,
+        336
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "responsesApiEnabled": false,
+        "options": {
+          "temperature": 0,
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "a421d3ca-c29a-46fd-96d9-da181083958f",
+      "name": "Business JSON",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1712,
+        336
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\"type\":\"object\",\"properties\":{\"is_single_new_business\":{\"type\":\"boolean\"},\"business\":{\"type\":\"string\"},\"business_type\":{\"type\":\"string\"},\"address\":{\"type\":\"string\"},\"city\":{\"type\":\"string\"},\"opening\":{\"type\":\"string\"},\"stage\":{\"type\":\"string\",\"enum\":[\"permit or plans\",\"under construction\",\"opening soon\",\"already open\",\"closing\",\"unclear\"]}},\"required\":[\"is_single_new_business\",\"business\",\"business_type\",\"address\",\"city\",\"opening\",\"stage\"]}"
+      }
+    },
+    {
+      "id": "0cb57ac8-f7e2-4e8c-b0d2-e2bf65bbc775",
+      "name": "Apply the Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// The AI reports facts; the decision is made here. Keep one new physical business, in our cities, not open yet.\nconst s = $('Settings').first().json;\nconst cities = String(s.cities).split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);\nconst pages = $('Keep New Pages').all();\nreturn $input.all().map((item, i) => {\n  const o = item.json.output || {};\n  const p = pages[i] ? pages[i].json : {};\n  const city = String(o.city || '').trim();\n  let status = 'lead', reason = '';\n  if (!o.is_single_new_business) { status = 'skip'; reason = 'not one new business'; }\n  else if (o.stage === 'already open') { status = 'skip'; reason = 'already open'; }\n  else if (o.stage === 'closing') { status = 'skip'; reason = 'closing'; }\n  else if (cities.length && !cities.includes(city.toLowerCase())) { status = 'skip'; reason = 'outside area: ' + (city || 'unknown'); }\n  else if (!o.address) { status = 'lead'; reason = 'no street address yet'; }\n  return { json: { url: p.url, business: o.business || '', business_type: o.business_type || '', address: o.address || '',\n    city, opening: o.opening || '', stage: o.stage || '', status, published: p.published || '', reason } };\n});\n"
+      }
+    },
+    {
+      "id": "53960088-06e7-4109-a2f4-836a05befd32",
+      "name": "Save Every Checked Article",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2144,
+        16
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "opening_signals"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "a271ff95-852f-4fd7-96f4-17eb861a7a39",
+      "name": "Only Leads",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2144,
+        208
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "lead"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "08090313-1a08-4ab2-9888-9c3fad9f2a41",
+      "name": "Build Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        208
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One email listing every new business that will need a sign.\nconst rows = $input.all().map((i) => i.json);\nconst esc = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');\nconst tr = rows.map((r) => '<tr><td><b>' + esc(r.business) + '</b><br><span style=\"color:#6b7280\">' + esc(r.business_type) + '</span></td><td>' +\n  esc(r.address || '(address not published yet)') + '<br>' + esc(r.city) + '</td><td>' + esc(r.opening || 'not given') + '</td><td>' + esc(r.stage) +\n  '</td><td><a href=\"' + r.url + '\">article</a></td></tr>').join('');\nreturn [{ json: {\n  subject: 'Opening soon: ' + rows.length + ' new businesses that will need a sign',\n  html: '<p>' + rows.length + ' businesses in your area announced they are opening. Each needs a storefront sign before opening day.</p>' +\n    '<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse;font-size:13px\"><tr><th>Business</th><th>Address</th><th>Opening</th><th>Stage</th><th>Source</th></tr>' + tr + '</table>' +\n    '<p style=\"font-size:12px;color:#6b7280\">Tip: reach out while they are still in build-out. Lead with their opening date and a lead time you can hit.</p>',\n} }];\n"
+      }
+    },
+    {
+      "id": "1299d1de-e433-47db-990e-e465eb66074b",
+      "name": "Email the Digest",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2592,
+        208
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Settings').first().json.send_to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "webhookId": "8367b533-25bb-4e4d-bd07-6ad143040950"
+    },
+    {
+      "id": "fddf4571-4632-4053-b383-020d1de8921b",
+      "name": "Run Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3479a06a-1df9-48ec-919a-5209b684fe49",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1232,
+        320
+      ],
+      "parameters": {
+        "content": "## Sign Shop Opening Radar\nEvery business that opens needs a storefront sign, and local news announces most openings weeks ahead. Each Monday this searches your local news sites, reads each article, and keeps only ONE new location in YOUR cities that is not open yet (permit, build-out or opening soon).\n\nEvery checked article is saved in the `opening_signals` table, so nothing is read twice. You get one email with name, address, opening date and the article.\n\n**Set up:** edit Settings (metro, cities, news sites, email), connect Exa, OpenAI and Gmail.",
+        "color": 4,
+        "width": 560,
+        "height": 320
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday 7am": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Build Searches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Searches": {
+      "main": [
+        [
+          {
+            "node": "Search Local News (Exa)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Local News (Exa)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Results": {
+      "main": [
+        [
+          {
+            "node": "Get Seen Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Seen Pages": {
+      "main": [
+        [
+          {
+            "node": "Keep New Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep New Pages": {
+      "main": [
+        [
+          {
+            "node": "Read the Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the Article": {
+      "main": [
+        [
+          {
+            "node": "Apply the Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Read the Article",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Business JSON": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Read the Article",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply the Gate": {
+      "main": [
+        [
+          {
+            "node": "Save Every Checked Article",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Only Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only Leads": {
+      "main": [
+        [
+          {
+            "node": "Build Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Digest": {
+      "main": [
+        [
+          {
+            "node": "Email the Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Now": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
